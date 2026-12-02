@@ -1,3 +1,7 @@
+## Unreleased
+
+- **国际版 DeepSeek 模型选择与官方对齐**：`deepseek-v4.1-flash` 不再由内置旧倍率覆盖，跟随上游目录；没有上游倍率时留空。`deepseek-v4.1-flash-sg` 仍可独立选择。默认按所选 ID 转发，不再自动改到付费 `-sg`；只有显式设置 `WB_INTL_MODEL_ALIAS=1` 才恢复旧映射。
+
 ## v2.1.3
 
 - **CodeArts 并发占满改为有界排队**（#886 / #887）：单账号并发槽被占满时最多等待 `busy_wait_seconds`（默认 10 秒，范围 0–120），名额释放通过 `Condition` 立即唤醒；超时返回可重试的 429 `rate_limit_error` 并带 `reset_at`，不再误报 502「没有可用的账号」。真正空池 / 全停用 / 全冷却仍提示添加账号；多账号仍优先选空闲账号。

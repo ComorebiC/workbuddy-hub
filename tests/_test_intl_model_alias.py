@@ -1,12 +1,8 @@
-"""国际版 DeepSeek 出站别名：base 显示，-sg 实际请求。
+"""国际版 DeepSeek 默认透传，显式开启时才应用旧的 -sg 出站别名。
 
     python tests/_test_intl_model_alias.py
 
-背景：国际版上游 2026-11 把对话模型换成了 `-sg` 这一支，官方客户端的模型目录
-里只有 `-sg`；继续发旧 ID 的账号会收到 429 / code 6004（旧额度桶已空）。网关的
-约定是：客户端与 /v1/models 仍使用逻辑 ID `deepseek-v4.1-flash`，API Key 权限也按
-逻辑 ID 检查；只有真正发往 intl 上游的 body 改成 `-sg`。这里钉住这层边界，以及
-聊天 / Responses / Anthropic 三条协议和用量记录。
+覆盖两个上游 ID 的默认透传，以及显式兼容模式下的协议回显和用量记录。
 """
 import gzip
 import io
@@ -30,19 +26,24 @@ RENAMED = "deepseek-v4.1-flash-sg"
 
 
 class AliasTests(unittest.TestCase):
-    def test_intl_renames_the_legacy_id(self):
-        self.assertEqual(P.intl_model_alias(LEGACY, "intl"), RENAMED)
+    def test_intl_keeps_the_requested_id_by_default(self):
+        with mock.patch.dict(os.environ):
+            os.environ.pop("WB_INTL_MODEL_ALIAS", None)
+            self.assertEqual(P.intl_model_alias(LEGACY, "intl"), LEGACY)
 
     def test_renamed_id_is_stable(self):
-        self.assertEqual(P.intl_model_alias(RENAMED, "intl"), RENAMED)
+        with mock.patch.dict(os.environ, {"WB_INTL_MODEL_ALIAS": "1"}):
+            self.assertEqual(P.intl_model_alias(RENAMED, "intl"), RENAMED)
 
     def test_other_realms_keep_the_id(self):
-        for realm in ("cn", "codearts"):
-            self.assertEqual(P.intl_model_alias(LEGACY, realm), LEGACY)
+        with mock.patch.dict(os.environ, {"WB_INTL_MODEL_ALIAS": "1"}):
+            for realm in ("cn", "codearts"):
+                self.assertEqual(P.intl_model_alias(LEGACY, realm), LEGACY)
 
-    def test_apply_rewrites_the_body(self):
+    def test_apply_rewrites_the_body_when_enabled(self):
         payload = {"model": LEGACY}
-        self.assertEqual(P.apply_intl_model_alias(payload, "intl"), RENAMED)
+        with mock.patch.dict(os.environ, {"WB_INTL_MODEL_ALIAS": "1"}):
+            self.assertEqual(P.apply_intl_model_alias(payload, "intl"), RENAMED)
         self.assertEqual(payload["model"], RENAMED)
 
     def test_ingress_hook_is_a_noop(self):
@@ -57,16 +58,11 @@ class AliasTests(unittest.TestCase):
         self.assertIn(LEGACY, ids)
         self.assertIn(RENAMED, ids)
 
-    def test_escape_hatch(self):
-        previous = os.environ.get("WB_INTL_MODEL_ALIAS")
-        os.environ["WB_INTL_MODEL_ALIAS"] = "0"
-        try:
-            self.assertEqual(P.intl_model_alias(LEGACY, "intl"), LEGACY)
-        finally:
-            if previous is None:
-                os.environ.pop("WB_INTL_MODEL_ALIAS", None)
-            else:
-                os.environ["WB_INTL_MODEL_ALIAS"] = previous
+    def test_explicit_off_and_unrecognized_values_keep_the_id(self):
+        for value in ("0", "unknown"):
+            with self.subTest(value=value):
+                with mock.patch.dict(os.environ, {"WB_INTL_MODEL_ALIAS": value}):
+                    self.assertEqual(P.intl_model_alias(LEGACY, "intl"), LEGACY)
 
 
 class _Sock(object):
@@ -154,14 +150,19 @@ class OutboundBoundaryTests(unittest.TestCase):
         self.addCleanup(response.close)
         return response, account, sent
 
-    def test_open_upstream_sends_the_alias_and_keeps_logical_input(self):
-        payload = {"model": LEGACY, "messages": [
-            {"role": "user", "content": "hi"}]}
-        response, _account, sent = self.open(payload)
-        self.assertEqual(payload["model"], LEGACY)
-        self.assertEqual(sent["model"], RENAMED)
-        self.assertEqual(response._wb_billed_model, RENAMED)
+    def test_open_upstream_preserves_each_model_by_default(self):
+        with mock.patch.dict(os.environ):
+            os.environ.pop("WB_INTL_MODEL_ALIAS", None)
+            for model in (LEGACY, RENAMED):
+                with self.subTest(model=model):
+                    payload = {"model": model, "messages": [
+                        {"role": "user", "content": "hi"}]}
+                    response, _account, sent = self.open(payload)
+                    self.assertEqual(payload["model"], model)
+                    self.assertEqual(sent["model"], model)
+                    self.assertFalse(hasattr(response, "_wb_billed_model"))
 
+    @mock.patch.dict(os.environ, {"WB_INTL_MODEL_ALIAS": "1"})
     def test_prebuilt_body_is_copied_before_alias(self):
         payload = {"model": LEGACY, "messages": [
             {"role": "user", "content": "hi"}]}
@@ -184,6 +185,7 @@ class OutboundBoundaryTests(unittest.TestCase):
         self.assertTrue(S.key_allows_model(entry, LEGACY))
         self.assertFalse(S.key_allows_model(entry, RENAMED))
 
+    @mock.patch.dict(os.environ, {"WB_INTL_MODEL_ALIAS": "1"})
     def test_usage_records_requested_and_billed_models(self):
         response, _account, _sent = self.open(
             {"model": LEGACY, "messages": [{"role": "user", "content": "hi"}]})
@@ -256,11 +258,16 @@ class ProbeAccountTests(unittest.TestCase):
             A.urlopen = previous
         return seen.get("model"), seen.get("row")
 
-    def test_panel_test_sends_the_renamed_id(self):
-        sent, row = self.sent_model("workbuddy", LEGACY)
-        self.assertEqual(sent, RENAMED)
-        self.assertEqual(row["model"], LEGACY)
+    def test_panel_test_preserves_the_requested_id_by_default(self):
+        with mock.patch.dict(os.environ):
+            os.environ.pop("WB_INTL_MODEL_ALIAS", None)
+            for product in ("workbuddy", "cli"):
+                with self.subTest(product=product):
+                    sent, row = self.sent_model(product, LEGACY)
+                    self.assertEqual(sent, LEGACY)
+                    self.assertEqual(row["model"], LEGACY)
 
+    @mock.patch.dict(os.environ, {"WB_INTL_MODEL_ALIAS": "1"})
     def test_panel_test_renames_the_gzipped_cli_body(self):
         sent, row = self.sent_model("cli", LEGACY)
         self.assertEqual(sent, RENAMED)

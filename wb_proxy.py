@@ -1102,22 +1102,17 @@ INTL_MODEL_ALIASES = {
 
 
 def intl_model_alias_enabled():
-    """The intl id remap is on unless WB_INTL_MODEL_ALIAS disables it."""
+    """Enable the legacy intl remap only when explicitly requested."""
     raw = os.environ.get("WB_INTL_MODEL_ALIAS", "").strip().lower()
-    return raw not in ("0", "false", "no", "off")
+    return raw in ("1", "true", "yes", "on")
 
 
 def intl_model_alias(name, realm=None):
-    """The intl upstream id for `name`, or `name` unchanged.
+    """Preserve the requested id unless the legacy intl remap is enabled.
 
-    The intl exit renamed deepseek-v4.1-flash to the "-sg" build in 2026-11:
-    the desktop client's own catalogue (and the product config fetched from
-    www.workbuddy.ai) lists only deepseek-v4.1-flash-sg, while a request for
-    the old base id answers code 6004 "usage exceeds frequency limit" on
-    accounts whose base bucket is empty.
-
-    This is an outbound alias only. Clients and /v1/models keep the logical
-    id, and API-key model checks run before the alias is applied.
+    Upstream now lists the base and paid -sg ids separately. The opt-in
+    remap is only for deployments that still need the old -sg routing.
+    It applies outbound, after API-key checks on the requested id.
     """
     text = str(name or "")
     if (realm or CURRENT_REALM) != "intl" or not intl_model_alias_enabled():
@@ -4260,10 +4255,9 @@ def free_model_candidates(realm="intl"):
     """Ordered free chat models for automatic daily-activity fallback.
 
     The live catalogue is the source of truth; the desktop cache and bundled
-    snapshot only fill gaps. ``deepseek-v4.1-flash`` is deliberately excluded:
-    the intl alias sends it to the paid ``-sg`` build now, so it is the
-    preferred model rather than a free fallback. The same applies to every
-    ``-sg`` variant and to anything whose catalogue price is not x0.00.
+    snapshot only fill gaps. The preferred DeepSeek model is handled separately
+    by the daily-activity selector. Exclude it, paid ``-sg`` variants and
+    models without a zero multiplier from the fallback list.
     """
     r = realm if realm in ("intl", "cn") else "intl"
     preferred = wb_accounts.DAILY_CHAT_MODEL

@@ -125,6 +125,25 @@ class RemoteCatalogTests(unittest.TestCase):
             P.model_entry("hy4-preview", entries["hy4-preview"])["credits"],
             "x0.29")
 
+    def test_intl_deepseek_base_price_follows_the_upstream(self):
+        base = "deepseek-v4.1-flash"
+        paid = base + "-sg"
+        raw = payload([paid, base], {
+            paid: {"credits": "x0.11"},
+            base: {"credits": "x0.00", "maxOutputTokens": 393216},
+        })
+        P.fetch_remote_product_config = lambda realm: P.parse_remote_catalog(raw)
+        entries = dict(P.fetch_models("intl"))
+        self.assertEqual(P.model_entry(base, entries[base], "intl")["credits"],
+                         "x0.00")
+        self.assertEqual(entries[base]["maxOutputTokens"], 393216)
+        self.assertEqual(entries[paid]["credits"], "x0.11")
+
+        bundled = dict(P.merge_catalog([], realm="intl"))
+        self.assertNotIn("credits", P.model_entry(base, bundled[base], "intl"))
+        domestic = dict(P.merge_catalog([], realm="cn"))
+        self.assertEqual(domestic[base]["credits"], "x0.11")
+
     def test_live_zero_does_not_overwrite_a_known_paid_price(self):
         """Issue #774: a remote x0.00 placeholder must not hide real billing."""
         meta = dict(INTL_META)

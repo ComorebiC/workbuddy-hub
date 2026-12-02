@@ -33,6 +33,7 @@ os.environ["HOME"] = WORK
 os.environ["USERPROFILE"] = WORK
 os.environ["WB_PROXY_KEY"] = "TESTKEY"
 os.environ.pop("WB_ENABLE_ANTHROPIC_MESSAGES", None)
+os.environ.pop("WB_INTL_MODEL_ALIAS", None)
 
 
 def jwt(uid="acct-http-1"):
@@ -433,8 +434,10 @@ try:
         with open(usage_log, encoding="utf-8") as fh:
             rows = [json.loads(line) for line in fh if line.strip()]
     check("usage.jsonl has rows", len(rows) >= 2, len(rows))
-    check("rows carry the model",
-          any(r.get("model") == "deepseek-v4.1-flash-sg" for r in rows), rows[-2:])
+    check("rows carry the requested model, not the paid -sg model",
+          any(r.get("model") == "deepseek-v4.1-flash" for r in rows)
+          and not any(r.get("model") == "deepseek-v4.1-flash-sg" for r in rows),
+          rows[-2:])
     stream_rows = [r for r in rows if r.get("stream") and r.get("outcome") == "completed"]
     check("streamed messages record upstream tokens",
           any((r.get("prompt_tokens") or 0) == 11 and (r.get("completion_tokens") or 0) == 2
